@@ -93,7 +93,7 @@ keybr-tui [OPTIONS]
 | Screen | Keys |
 |---|---|
 | Menu | `Up`/`Down` move, `Enter` selects, `q` or `Esc` quits |
-| Typing | `Esc` returns to the menu, `Tab` switches the error mode, `Backspace` steps back one character and clears its mistake |
+| Typing | `Esc` returns to the menu, `Tab` switches the error mode, `Backspace` steps back one character and clears its mistake; `Ctrl+W` rewinds to retry a word |
 | Progress | `Up`/`Down`, `PageUp`/`PageDown` and `Home`/`End` scroll; `Esc` returns to the menu |
 | Settings | `Up`/`Down` pick a row, `Left`/`Right` change it; `Esc` returns to the menu |
 

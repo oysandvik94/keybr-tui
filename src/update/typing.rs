@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{request_config_save, request_stats_save};
 use crate::app::{App, AppScreen, ErrorMode};
@@ -20,6 +20,46 @@ fn tick_daily_goal(app: &mut App, lesson_seconds: u32) {
         app.today_seconds_practiced = 0;
     }
     app.today_seconds_practiced = app.today_seconds_practiced.saturating_add(lesson_seconds);
+}
+
+/// Rewind the cursor and clear the visible state of the characters to retry.
+/// Error history and already recorded keystrokes are kept, as with Backspace.
+fn rewind(app: &mut App, start: usize, end: usize) {
+    for pos in start..end {
+        app.error_positions.remove(&pos);
+        app.first_attempt_correct.remove(&pos);
+        app.recovered_positions.remove(&pos);
+    }
+    app.cursor_pos = start;
+    app.key_target_start = Some(Instant::now());
+}
+
+fn retry_word(app: &mut App) {
+    let cursor = app.cursor_pos;
+    // In Stop On Error we can be sitting on the first letter of the
+    // mistyped word. Clear that error without jumping to the previous word.
+    let has_current_error = app.error_positions.contains(&cursor);
+    let byte_cursor = app
+        .generated_text
+        .char_indices()
+        .nth(cursor)
+        .map_or(app.generated_text.len(), |(index, _)| index);
+    let mut previous = app.generated_text[..byte_cursor].chars().rev().peekable();
+    let mut distance = 0;
+    if !has_current_error {
+        while previous.peek().is_some_and(|c| c.is_whitespace()) {
+            previous.next();
+            distance += 1;
+        }
+    }
+    distance += previous.take_while(|c| !c.is_whitespace()).count();
+    if distance > 0 || has_current_error {
+        rewind(
+            app,
+            cursor - distance,
+            cursor + usize::from(has_current_error),
+        );
+    }
 }
 
 pub(super) fn handle_typing_key(app: &mut App, key: KeyEvent) {
@@ -41,14 +81,9 @@ pub(super) fn handle_typing_key(app: &mut App, key: KeyEvent) {
             request_config_save(app);
         }
 
-        // Backspace — move cursor back and clear error mark
-        Backspace if app.cursor_pos > 0 => {
-            app.cursor_pos -= 1;
-            app.error_positions.remove(&app.cursor_pos);
-            app.first_attempt_correct.remove(&app.cursor_pos);
-            app.recovered_positions.remove(&app.cursor_pos);
-            app.key_target_start = Some(Instant::now());
-        }
+        Char('w') if key.modifiers == KeyModifiers::CONTROL => retry_word(app),
+
+        Backspace if app.cursor_pos > 0 => rewind(app, app.cursor_pos - 1, app.cursor_pos),
 
         // Typing input — includes space
         Char(typed) => {
@@ -198,6 +233,51 @@ mod tests {
         app.key_target_start = None;
         update(&mut app, AppEvent::Key(make_key(KeyCode::Backspace)));
         assert!(app.key_target_start.is_some());
+    }
+
+    fn ctrl_key(code: KeyCode) -> AppEvent {
+        AppEvent::Key(KeyEvent::new(code, KeyModifiers::CONTROL))
+    }
+
+    #[test]
+    fn ctrl_w_retries_current_word_and_keeps_error_history() {
+        let mut app = make_test_app("one blær more");
+        app.cursor_pos = 7;
+        app.first_attempt_correct.extend([2, 4, 5]);
+        app.error_positions.extend([1, 6]);
+        app.ever_error_positions.extend([1, 6]);
+        app.recovered_positions.insert(6);
+        app.lesson_errors = 2;
+        update(&mut app, ctrl_key(KeyCode::Char('w')));
+        assert_eq!(app.cursor_pos, 4);
+        assert_eq!(app.first_attempt_correct, [2].into_iter().collect());
+        assert_eq!(app.error_positions, [1].into_iter().collect());
+        assert_eq!(app.ever_error_positions, [1, 6].into_iter().collect());
+        assert!(app.recovered_positions.is_empty());
+        assert_eq!(app.lesson_errors, 2);
+        assert!(app.key_target_start.is_some());
+    }
+
+    #[test]
+    fn word_retry_crosses_word_boundary_and_stops_at_zero() {
+        let mut app = make_test_app("one  two");
+        app.cursor_pos = 5;
+        update(&mut app, ctrl_key(KeyCode::Char('w')));
+        assert_eq!(app.cursor_pos, 0);
+        update(&mut app, ctrl_key(KeyCode::Char('w')));
+        assert_eq!(app.cursor_pos, 0);
+    }
+
+    #[test]
+    fn word_retry_at_start_of_mistyped_word_does_not_skip_to_previous_word() {
+        let mut app = make_test_app("one two");
+        app.error_mode = ErrorMode::StopOnError;
+        app.cursor_pos = 4;
+        update(&mut app, AppEvent::Key(make_key(KeyCode::Char('x'))));
+        update(&mut app, ctrl_key(KeyCode::Char('w')));
+        assert_eq!(app.cursor_pos, 4);
+        assert!(!app.error_positions.contains(&4));
+        assert!(app.ever_error_positions.contains(&4));
     }
 
     #[test]
